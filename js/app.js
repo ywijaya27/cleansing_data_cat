@@ -131,7 +131,18 @@
       configMsg.textContent = message || (configured ? 'Gemini AI aktif dan siap melakukan analisis katalog.' : 'Gemini AI belum dikonfigurasi.');
     }
     if (modelSelect && model) {
-      modelSelect.value = model;
+      const legacyMap = {
+        'gemini-2.5-flash': 'gemini-3.8-flash',
+        'gemini-2.5-flash-lite': 'gemini-3.5-flash-lite',
+        'gemini-2.5-pro': 'gemini-3.1-pro-preview',
+        'gemini-2.0-flash': 'gemini-3.8-flash',
+        'gemini-2.0-flash-lite': 'gemini-3.5-flash-lite',
+        'gemini-1.5-flash': 'gemini-3.8-flash',
+        'gemini-1.5-pro': 'gemini-3.8-flash'
+      };
+      const normalizedModel = legacyMap[String(model).toLowerCase()] || model;
+      const hasOption = modelSelect.options && Array.from(modelSelect.options).some(opt => opt.value === normalizedModel);
+      modelSelect.value = (!modelSelect.options || hasOption) ? normalizedModel : 'gemini-3.8-flash';
     }
     if (keyInput) {
       if (configured && maskedKey) {
@@ -664,7 +675,7 @@
   async function handleSaveGeminiConfig() {
     if (!requireAction('setupGeminiConfig')) return;
     const apiKey = $('geminiApiKeyInput') ? $('geminiApiKeyInput').value.trim() : '';
-    const model = $('geminiModelSelect') ? $('geminiModelSelect').value : 'gemini-2.5-flash';
+    const model = $('geminiModelSelect') ? ($('geminiModelSelect').value || 'gemini-3.8-flash') : 'gemini-3.8-flash';
 
     if (!apiKey && !state.geminiConfigured) {
       toast('Masukkan API Key Gemini dari Google AI Studio.', 'error');

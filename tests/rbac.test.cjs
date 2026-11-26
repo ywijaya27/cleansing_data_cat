@@ -226,3 +226,80 @@ test('HTTP Apps Script client sends session token; direct mode cannot bypass the
   context.window.APP_CONFIG.MODE = 'direct';
   await assert.rejects(context.window.callServer('saveAppUser'), /Mode direct dinonaktifkan/);
 });
+
+test('Gemini fallback uses Interactions API with normalized gemini-3.8-flash, x-goog-api-key, no Api-Revision, and parses steps', async () => {
+  const localStore = new Map();
+  const requests = [];
+  const sampleAnalysis = {
+    standard_noun: 'VALVE',
+    standard_modifier: 'BALL',
+    standard_manufacturer: 'KITZ',
+    standard_part_number: '10UTB-2',
+    extracted_attributes: { size: '2 IN', material: 'SS316', class_or_rating: 'CL 150', connection_or_type: 'FLG RF' },
+    cross_field_validations: {
+      uom_valid: true, uom_assessment: 'Sesuai', suggested_uom: 'EA',
+      material_group_valid: true, group_assessment: 'Sesuai'
+    },
+    compliance_score: 95,
+    compliance_status: 'COMPLIANT',
+    detected_issues: [],
+    suggested_catalog_description: 'VALVE, BALL, SIZE=2 IN, MAT=SS316, CL 150, FLG RF, MFR=KITZ, P/N=10UTB-2',
+    engineering_reasoning: 'Konsisten dengan ASME B16.34.'
+  };
+
+  const context = vm.createContext({
+    window: { APP_CONFIG: { MODE: 'appscript', GAS_URL: 'https://gas.example.invalid' } },
+    AccessPolicy: policy,
+    sessionStorage: { getItem: () => JSON.stringify({ role: 'ADMIN', token: 'admin-tok', permissions: {} }) },
+    localStorage: { getItem: k => localStore.get(k) || null, setItem: (k, v) => localStore.set(k, String(v)) },
+    btoa: str => Buffer.from(str, 'utf8').toString('base64'),
+    atob: str => Buffer.from(str, 'base64').toString('utf8'),
+    console,
+    fetch: async (url, options) => {
+      if (url === 'https://gas.example.invalid') {
+        return { ok: false, status: 400, text: async () => JSON.stringify({ success: false, message: 'Action tidak dikenal: setupGeminiConfig' }) };
+      }
+      requests.push({ url, headers: options.headers, body: JSON.parse(options.body) });
+      const isPing = !JSON.parse(options.body).response_format;
+      const responseText = isPing ? 'READY' : JSON.stringify(sampleAnalysis);
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({
+          id: 'int_test_1',
+          status: 'completed',
+          steps: [{ type: 'model_output', content: [{ type: 'text', text: responseText }] }]
+        })
+      };
+    }
+  });
+
+  vm.runInContext(read('js/api.js'), context);
+
+  const setupRes = await context.window.callServer('setupGeminiConfig', 'AIzaSyTestKeyValue1234567890', 'gemini-2.5-flash');
+  assert.equal(setupRes.success, true);
+  assert.equal(setupRes.data.model, 'gemini-3.8-flash');
+
+  const analyzeRes = await context.window.callServer('analyzeMaterialWithGemini', {
+    material_code: 'MAT-001',
+    material_description: 'BALL VALVE 2" SS316 KITZ',
+    base_uom: 'EA'
+  });
+  assert.equal(analyzeRes.success, true);
+  assert.equal(analyzeRes.data.standard_noun, 'VALVE');
+  assert.equal(analyzeRes.data.compliance_score, 95);
+
+  assert.equal(requests.length, 2);
+  for (const req of requests) {
+    assert.equal(req.url, 'https://generativelanguage.googleapis.com/v1beta/interactions');
+    assert.equal(req.headers['x-goog-api-key'], 'AIzaSyTestKeyValue1234567890');
+    assert.equal(req.headers['Api-Revision'], undefined);
+    assert.equal(req.headers['api-revision'], undefined);
+    assert.equal(req.body.model, 'gemini-3.8-flash');
+    assert.equal(req.body.store, false);
+    assert.equal(req.body.temperature, undefined);
+  }
+  assert.equal(requests[1].body.response_format.type, 'text');
+  assert.equal(requests[1].body.response_format.mime_type, 'application/json');
+  assert.equal(requests[1].body.response_format.schema.type, 'object');
+});

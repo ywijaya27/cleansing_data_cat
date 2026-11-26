@@ -691,6 +691,114 @@
   ];
 
   const GEMINI_VAULT_KEY = '__cat_gemini_vault_v1';
+  const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+  const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+  const LEGACY_GEMINI_MODEL_MAP = {
+    'gemini-2.5-flash': 'gemini-3.8-flash',
+    'gemini-2.5-flash-lite': 'gemini-3.5-flash-lite',
+    'gemini-2.5-pro': 'gemini-3.1-pro-preview',
+    'gemini-2.0-flash': 'gemini-3.8-flash',
+    'gemini-2.0-flash-lite': 'gemini-3.5-flash-lite',
+    'gemini-1.5-flash': 'gemini-3.8-flash',
+    'gemini-1.5-pro': 'gemini-3.8-flash'
+  };
+
+  const MATERIAL_ANALYSIS_SCHEMA = {
+    type: 'object',
+    properties: {
+      standard_noun: { type: 'string' },
+      standard_modifier: { type: 'string' },
+      standard_manufacturer: { type: 'string' },
+      standard_part_number: { type: 'string' },
+      extracted_attributes: {
+        type: 'object',
+        properties: {
+          size: { type: 'string' },
+          material: { type: 'string' },
+          class_or_rating: { type: 'string' },
+          connection_or_type: { type: 'string' }
+        },
+        required: ['size', 'material', 'class_or_rating', 'connection_or_type']
+      },
+      cross_field_validations: {
+        type: 'object',
+        properties: {
+          uom_valid: { type: 'boolean' },
+          uom_assessment: { type: 'string' },
+          suggested_uom: { type: 'string' },
+          material_group_valid: { type: 'boolean' },
+          group_assessment: { type: 'string' }
+        },
+        required: ['uom_valid', 'uom_assessment', 'suggested_uom', 'material_group_valid', 'group_assessment']
+      },
+      compliance_score: { type: 'integer' },
+      compliance_status: { type: 'string', enum: ['COMPLIANT', 'WARNING', 'NON_COMPLIANT'] },
+      detected_issues: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            field: { type: 'string' },
+            severity: { type: 'string', enum: ['CRITICAL', 'WARNING', 'INFO'] },
+            message: { type: 'string' }
+          },
+          required: ['field', 'severity', 'message']
+        }
+      },
+      suggested_catalog_description: { type: 'string' },
+      engineering_reasoning: { type: 'string' }
+    },
+    required: [
+      'standard_noun',
+      'standard_modifier',
+      'standard_manufacturer',
+      'standard_part_number',
+      'extracted_attributes',
+      'cross_field_validations',
+      'compliance_score',
+      'compliance_status',
+      'detected_issues',
+      'suggested_catalog_description',
+      'engineering_reasoning'
+    ]
+  };
+
+  function normalizeGeminiModel(model) {
+    const clean = String(model || '').trim().replace(/^models\//i, '');
+    if (!clean) return DEFAULT_GEMINI_MODEL;
+    return LEGACY_GEMINI_MODEL_MAP[clean.toLowerCase()] || clean;
+  }
+
+  function extractInteractionText(jsonRes) {
+    if (!jsonRes || typeof jsonRes !== 'object') return '';
+    if (Array.isArray(jsonRes.steps)) {
+      for (let i = jsonRes.steps.length - 1; i >= 0; i--) {
+        const step = jsonRes.steps[i];
+        if (step && step.type === 'model_output' && Array.isArray(step.content)) {
+          const joined = step.content
+            .filter(c => c && c.type === 'text' && typeof c.text === 'string')
+            .map(c => c.text)
+            .join('');
+          if (joined) return joined;
+        }
+      }
+    }
+    if (Array.isArray(jsonRes.outputs)) {
+      for (let i = jsonRes.outputs.length - 1; i >= 0; i--) {
+        const out = jsonRes.outputs[i];
+        if (out && typeof out.text === 'string' && out.text) return out.text;
+      }
+    }
+    return '';
+  }
+
+  function stripJsonMarkdownFence(text) {
+    return String(text || '')
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+  }
 
   function maskGeminiKeyClient(k) {
     if (!k) return '';
@@ -702,39 +810,48 @@
   function readGeminiVault() {
     try {
       const raw = localStorage.getItem(GEMINI_VAULT_KEY);
-      if (!raw) return { apiKey: '', model: 'gemini-2.5-flash' };
+      if (!raw) return { apiKey: '', model: DEFAULT_GEMINI_MODEL };
       const decoded = JSON.parse(atob(raw));
       return {
         apiKey: String(decoded.k || '').trim(),
-        model: String(decoded.m || 'gemini-2.5-flash').trim()
+        model: normalizeGeminiModel(decoded.m)
       };
     } catch (_) {
-      return { apiKey: '', model: 'gemini-2.5-flash' };
+      return { apiKey: '', model: DEFAULT_GEMINI_MODEL };
     }
   }
 
   function writeGeminiVault(apiKey, model) {
     try {
-      const payload = btoa(JSON.stringify({ k: apiKey, m: model || 'gemini-2.5-flash', t: Date.now() }));
+      const payload = btoa(JSON.stringify({ k: apiKey, m: normalizeGeminiModel(model), t: Date.now() }));
       localStorage.setItem(GEMINI_VAULT_KEY, payload);
     } catch (_) {}
   }
 
   async function callGeminiRestClient(apiKey, model, prompt, systemInstruction, isJson = true) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const resolvedModel = normalizeGeminiModel(model);
     const payload = {
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: isJson
-        ? { temperature: 0.1, responseMimeType: 'application/json' }
-        : { temperature: 0.1, maxOutputTokens: 20 }
+      model: resolvedModel,
+      input: prompt,
+      store: false
     };
     if (systemInstruction) {
-      payload.systemInstruction = { parts: [{ text: systemInstruction }] };
+      payload.system_instruction = systemInstruction;
+    }
+    if (isJson) {
+      payload.response_format = {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: MATERIAL_ANALYSIS_SCHEMA
+      };
     }
 
-    const res = await fetch(url, {
+    const res = await fetch(GEMINI_INTERACTIONS_URL, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
       body: JSON.stringify(payload)
     });
 
@@ -748,12 +865,18 @@
       throw new Error(`HTTP ${res.status}: ${errMsg}`);
     }
 
-    if (!isJson) return { ok: true };
+    const jsonRes = JSON.parse(rawText || '{}');
+    const outText = extractInteractionText(jsonRes);
 
-    const jsonRes = JSON.parse(rawText);
-    const outText = jsonRes.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!isJson) {
+      if (!outText && jsonRes.status && jsonRes.status !== 'completed') {
+        throw new Error(`Gemini gagal merespons (status: ${jsonRes.status}).`);
+      }
+      return { ok: true, text: outText };
+    }
+
     if (!outText) throw new Error('Gemini tidak mengembalikan teks konten.');
-    return JSON.parse(outText);
+    return JSON.parse(stripJsonMarkdownFence(outText));
   }
 
   async function analyzeSingleMaterialClient(apiKey, model, material) {
@@ -822,7 +945,7 @@
           success: true,
           data: {
             configured: isConfigured,
-            model: vault.model || 'gemini-2.5-flash',
+            model: normalizeGeminiModel(vault.model),
             maskedKey: isConfigured ? maskGeminiKeyClient(vault.apiKey) : ''
           },
           message: isConfigured ? 'Gemini AI aktif terkonfigurasi.' : 'Gemini AI belum dikonfigurasi.'
@@ -831,7 +954,7 @@
 
       case 'setupGeminiConfig': {
         const apiKey = String(args[0] || '').trim();
-        const model = String(args[1] || vault.model || 'gemini-2.5-flash').trim();
+        const model = normalizeGeminiModel(args[1] || vault.model);
 
         if (!apiKey && vault.apiKey) {
           writeGeminiVault(vault.apiKey, model);

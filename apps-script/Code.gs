@@ -316,11 +316,112 @@ function testSupabaseConnection_() {
 /**
  * =============================================================================
  * MODUL INTEGRASI GOOGLE GEMINI AI (SERVER-SIDE / SCRIPT PROPERTIES)
- * Menggunakan Gemini REST API v1beta dengan Structured Output (JSON Mode)
+ * Menggunakan Gemini Interactions API v1beta dengan Structured Output (JSON Schema)
  * =============================================================================
  */
 
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+const LEGACY_GEMINI_MODEL_MAP = {
+  'gemini-2.5-flash': 'gemini-3.8-flash',
+  'gemini-2.5-flash-lite': 'gemini-3.5-flash-lite',
+  'gemini-2.5-pro': 'gemini-3.1-pro-preview',
+  'gemini-2.0-flash': 'gemini-3.8-flash',
+  'gemini-2.0-flash-lite': 'gemini-3.5-flash-lite',
+  'gemini-1.5-flash': 'gemini-3.8-flash',
+  'gemini-1.5-pro': 'gemini-3.8-flash'
+};
+
+function normalizeGeminiModel_(model) {
+  const clean = String(model || '').trim().replace(/^models\//i, '');
+  if (!clean) return DEFAULT_GEMINI_MODEL;
+  return LEGACY_GEMINI_MODEL_MAP[clean.toLowerCase()] || clean;
+}
+
+function getMaterialAnalysisSchema_() {
+  return {
+    type: 'object',
+    properties: {
+      standard_noun: { type: 'string' },
+      standard_modifier: { type: 'string' },
+      standard_manufacturer: { type: 'string' },
+      standard_part_number: { type: 'string' },
+      extracted_attributes: {
+        type: 'object',
+        properties: {
+          size: { type: 'string' },
+          material: { type: 'string' },
+          class_or_rating: { type: 'string' },
+          connection_or_type: { type: 'string' }
+        },
+        required: ['size', 'material', 'class_or_rating', 'connection_or_type']
+      },
+      cross_field_validations: {
+        type: 'object',
+        properties: {
+          uom_valid: { type: 'boolean' },
+          uom_assessment: { type: 'string' },
+          suggested_uom: { type: 'string' },
+          material_group_valid: { type: 'boolean' },
+          group_assessment: { type: 'string' }
+        },
+        required: ['uom_valid', 'uom_assessment', 'suggested_uom', 'material_group_valid', 'group_assessment']
+      },
+      compliance_score: { type: 'integer' },
+      compliance_status: { type: 'string', enum: ['COMPLIANT', 'WARNING', 'NON_COMPLIANT'] },
+      detected_issues: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            field: { type: 'string' },
+            severity: { type: 'string', enum: ['CRITICAL', 'WARNING', 'INFO'] },
+            message: { type: 'string' }
+          },
+          required: ['field', 'severity', 'message']
+        }
+      },
+      suggested_catalog_description: { type: 'string' },
+      engineering_reasoning: { type: 'string' }
+    },
+    required: [
+      'standard_noun',
+      'standard_modifier',
+      'standard_manufacturer',
+      'standard_part_number',
+      'extracted_attributes',
+      'cross_field_validations',
+      'compliance_score',
+      'compliance_status',
+      'detected_issues',
+      'suggested_catalog_description',
+      'engineering_reasoning'
+    ]
+  };
+}
+
+function extractGeminiInteractionText_(jsonRes) {
+  if (!jsonRes || typeof jsonRes !== 'object') return '';
+  if (Array.isArray(jsonRes.steps)) {
+    for (let i = jsonRes.steps.length - 1; i >= 0; i--) {
+      const step = jsonRes.steps[i];
+      if (step && step.type === 'model_output' && Array.isArray(step.content)) {
+        const joined = step.content
+          .filter(function(c) { return c && c.type === 'text' && typeof c.text === 'string'; })
+          .map(function(c) { return c.text; })
+          .join('');
+        if (joined) return joined;
+      }
+    }
+  }
+  if (Array.isArray(jsonRes.outputs)) {
+    for (let i = jsonRes.outputs.length - 1; i >= 0; i--) {
+      const out = jsonRes.outputs[i];
+      if (out && typeof out.text === 'string' && out.text) return out.text;
+    }
+  }
+  return '';
+}
 
 function maskSecretKey_(k) {
   if (!k) return '';
@@ -332,7 +433,7 @@ function maskSecretKey_(k) {
 function getGeminiConfig_() {
   const props = PropertiesService.getScriptProperties();
   const apiKey = (props.getProperty('GEMINI_API_KEY') || '').trim();
-  const model = (props.getProperty('GEMINI_MODEL') || DEFAULT_GEMINI_MODEL).trim();
+  const model = normalizeGeminiModel_(props.getProperty('GEMINI_MODEL'));
   return { apiKey, model };
 }
 
@@ -353,7 +454,7 @@ function getGeminiStatus_() {
 function setupGeminiConfig_(apiKey, model) {
   try {
     apiKey = String(apiKey || '').trim();
-    model = String(model || DEFAULT_GEMINI_MODEL).trim();
+    model = normalizeGeminiModel_(model);
 
     const props = PropertiesService.getScriptProperties();
     const existingKey = props.getProperty('GEMINI_API_KEY') || '';
@@ -396,23 +497,19 @@ function setupGeminiConfig_(apiKey, model) {
 
 function testGeminiDirect_(apiKey, model) {
   try {
-    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(apiKey);
+    const resolvedModel = normalizeGeminiModel_(model);
     const payload = {
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: 'Balas hanya satu kata: READY' }]
-        }
-      ],
-      generationConfig: {
-        temperature: 0.1,
-        maxOutputTokens: 20
-      }
+      model: resolvedModel,
+      input: 'Balas hanya satu kata: READY',
+      store: false
     };
 
-    const res = UrlFetchApp.fetch(url, {
+    const res = UrlFetchApp.fetch(GEMINI_INTERACTIONS_URL, {
       method: 'post',
       contentType: 'application/json',
+      headers: {
+        'x-goog-api-key': apiKey
+      },
       muteHttpExceptions: true,
       payload: JSON.stringify(payload)
     });
@@ -444,36 +541,33 @@ function testGeminiConnection_() {
   return response_(test.success, { model: cfg.model }, test.message);
 }
 
-function callGeminiStructuredApi_(prompt, systemInstruction) {
+function callGeminiStructuredApi_(prompt, systemInstruction, schema) {
   const cfg = getGeminiConfig_();
   if (!cfg.apiKey) {
     throw new Error('Gemini API Key belum dikonfigurasi di Script Properties.');
   }
 
-  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cfg.model) + ':generateContent?key=' + encodeURIComponent(cfg.apiKey);
-
   const payload = {
-    contents: [
-      {
-        role: 'user',
-        parts: [{ text: prompt }]
-      }
-    ],
-    generationConfig: {
-      temperature: 0.1,
-      responseMimeType: 'application/json'
+    model: cfg.model,
+    input: prompt,
+    store: false,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: schema || getMaterialAnalysisSchema_()
     }
   };
 
   if (systemInstruction) {
-    payload.systemInstruction = {
-      parts: [{ text: systemInstruction }]
-    };
+    payload.system_instruction = systemInstruction;
   }
 
-  const res = UrlFetchApp.fetch(url, {
+  const res = UrlFetchApp.fetch(GEMINI_INTERACTIONS_URL, {
     method: 'post',
     contentType: 'application/json',
+    headers: {
+      'x-goog-api-key': cfg.apiKey
+    },
     muteHttpExceptions: true,
     payload: JSON.stringify(payload)
   });
@@ -490,9 +584,12 @@ function callGeminiStructuredApi_(prompt, systemInstruction) {
     throw new Error('Gemini API Error (HTTP ' + code + '): ' + errMessage);
   }
 
-  const jsonRes = JSON.parse(rawText);
-  const candidate = jsonRes.candidates && jsonRes.candidates[0];
-  const outText = candidate && candidate.content && candidate.content.parts && candidate.content.parts[0] && candidate.content.parts[0].text;
+  const jsonRes = JSON.parse(rawText || '{}');
+  const outText = extractGeminiInteractionText_(jsonRes)
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
 
   if (!outText) {
     throw new Error('Gemini tidak mengembalikan teks konten.');
