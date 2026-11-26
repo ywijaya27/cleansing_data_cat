@@ -555,6 +555,9 @@
           <button id="runConsistencyAuditBtn" type="button" class="btn btn-sm btn-accent">
             <i class="bi bi-play-circle me-1"></i>Jalankan Audit Katalog
           </button>
+          <button id="runGeminiConsistencyAuditBtn" type="button" class="btn btn-sm btn-outline-info" title="Audit cerdas dengan reasoning AI Gemini">
+            <i class="bi bi-stars me-1 text-info"></i>Audit Cerdas AI Gemini
+          </button>
           <button id="exportConsistencyBtn" type="button" class="btn btn-sm btn-outline-accent">
             <i class="bi bi-file-earmark-spreadsheet me-1"></i>Export Hasil Audit
           </button>
@@ -948,6 +951,61 @@
           <div>
             <strong>Setup Tabel Supabase</strong>
             <p>Pastikan Anda sudah mengeksekusi skrip <code>SETUP_SUPABASE.sql</code> di menu <strong>SQL Editor</strong> di dashboard Supabase agar tabel, view, dan fungsi yang diperlukan tersedia.</p>
+          </div>
+        </div>
+      </article>
+
+      <!-- PENGATURAN GOOGLE GEMINI AI AGENT -->
+      <article class="panel settings-card mt-4">
+        <div class="d-flex justify-content-between align-items-center mb-4 pb-3 border-bottom">
+          <div>
+            <div class="d-flex align-items-center gap-2 mb-1">
+              <span class="badge" style="background: linear-gradient(135deg, #4285F4, #9B72CB, #D96570); color: #fff;"><i class="bi bi-stars me-1"></i>Gemini AI Agent</span>
+              <h3 class="h5 mb-0">Integrasi Google Gemini AI</h3>
+            </div>
+            <p id="geminiConfigMessage" class="text-muted mb-0 small">Memeriksa status integrasi Gemini AI...</p>
+          </div>
+          <span id="geminiConnectionBadge" class="status-badge disconnected">
+            <i class="bi bi-circle-fill" style="font-size: 8px;"></i>
+            <span id="geminiBadgeText">Disconnected</span>
+          </span>
+        </div>
+
+        <form id="geminiSettingsForm" onsubmit="return false;">
+          <div class="form-group mb-3">
+            <label for="geminiModelSelect">Model Gemini AI <span class="badge bg-primary">Google DeepMind</span></label>
+            <select id="geminiModelSelect" class="form-control-custom">
+              <option value="gemini-2.5-flash" selected>gemini-2.5-flash (Direkomendasikan: Super Cepat, Hemat Kuota &amp; Presisi)</option>
+              <option value="gemini-1.5-flash">gemini-1.5-flash (Model Stabil)</option>
+              <option value="gemini-2.5-pro">gemini-2.5-pro (Penalaran Kompleks Tingkat Lanjut)</option>
+            </select>
+            <small class="text-muted">Model Flash sangat optimal untuk audit konsistensi katalog, parsing atribut terstruktur, dan pemisahan Noun/Modifier.</small>
+          </div>
+
+          <div class="form-group mb-4">
+            <label for="geminiApiKeyInput">Google Gemini API Key <span class="badge bg-success">Script Properties Safe</span></label>
+            <div class="input-group">
+              <input id="geminiApiKeyInput" type="password" class="form-control-custom" placeholder="AIzaSy... (Paste Gemini API Key)" autocomplete="off">
+              <button id="toggleGeminiKeyVisibility" type="button" class="btn btn-outline-accent" title="Tampilkan/Sembunyikan Key"><i class="bi bi-eye"></i></button>
+            </div>
+            <small id="geminiKeyHelpText" class="text-muted">Dapatkan kunci gratis dari <a href="https://aistudio.google.com/" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. Format diawali <code>AIzaSy...</code>.</small>
+          </div>
+
+          <div class="d-flex gap-2">
+            <button id="saveGeminiConfigBtn" type="button" class="btn btn-accent">
+              <i class="bi bi-check-circle"></i> Simpan Konfigurasi Gemini
+            </button>
+            <button id="testGeminiConnectionBtn" type="button" class="btn btn-outline-accent">
+              <i class="bi bi-arrow-repeat"></i> Tes Koneksi Gemini
+            </button>
+          </div>
+        </form>
+
+        <div class="security-note mt-4" style="background: rgba(16, 185, 129, 0.08); border-color: rgba(16, 185, 129, 0.3);">
+          <i class="bi bi-shield-lock" style="color: var(--success, #10b981);"></i>
+          <div>
+            <strong>Keamanan Kredensial Gemini (Opsi Kombinasi Terproteksi)</strong>
+            <p>API Key Gemini dikirim langsung ke server dan disimpan secara eksklusif di <code>PropertiesService</code> Google Apps Script / Environment Backend. Kunci tidak disimpan di <code>localStorage</code> atau cookies browser, dan selalu disamarkan (masked) saat dimuat kembali.</p>
           </div>
         </div>
       </article>
@@ -1355,6 +1413,103 @@
         <div class="modal-footer border-top p-3 d-flex justify-content-end gap-2">
           <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Batal</button>
           <button id="confirmLogoutBtn" type="button" class="btn btn-sm btn-danger"><i class="bi bi-box-arrow-right me-1"></i>Ya, Keluar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- GEMINI AI REASONING & SIDE-BY-SIDE MODAL -->
+  <div class="modal fade" id="geminiAnalysisModal" tabindex="-1" aria-labelledby="geminiModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+      <div class="modal-content panel p-0 border-0">
+        <div class="modal-header border-bottom p-3 d-flex justify-content-between align-items-center">
+          <div class="d-flex align-items-center gap-2">
+            <span class="badge" style="background: linear-gradient(135deg, #4285F4, #9B72CB, #D96570); color: #fff;"><i class="bi bi-stars me-1"></i>Gemini AI</span>
+            <h5 class="modal-title h6 mb-0" id="geminiModalLabel">Analisis Konsistensi &amp; Rekomendasi Terstandarisasi</h5>
+            <span id="geminiModalCodeBadge" class="badge bg-secondary">-</span>
+          </div>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+
+        <div class="modal-body p-4">
+          <!-- Loading State inside Modal -->
+          <div id="geminiModalLoading" class="text-center py-5 d-none">
+            <div class="spinner-border text-info mb-3" role="status"></div>
+            <p class="text-muted mb-0">Gemini AI sedang menganalisis spesifikasi teknis material &amp; aturan kataloging...</p>
+          </div>
+
+          <!-- Content Body -->
+          <div id="geminiModalContent">
+            <!-- Skor & Ringkasan Validasi Silang -->
+            <div class="row g-3 mb-4">
+              <div class="col-md-3">
+                <div class="p-3 rounded border text-center h-100" style="background: rgba(255,255,255,.02);">
+                  <small class="text-muted d-block mb-1">Skor Kepatuhan AI</small>
+                  <h3 id="geminiScoreText" class="h2 mb-0 text-info font-monospace">0%</h3>
+                  <span id="geminiStatusBadge" class="badge bg-secondary mt-1">PENDING</span>
+                </div>
+              </div>
+              <div class="col-md-9">
+                <div class="p-3 rounded border h-100" style="background: rgba(255,255,255,.02);">
+                  <div class="row g-2">
+                    <div class="col-sm-6">
+                      <small class="text-muted d-block">Validasi Satuan (UoM):</small>
+                      <div id="geminiUomValidationBox" class="mt-1 small">
+                        <span class="badge bg-secondary">Memeriksa...</span>
+                      </div>
+                    </div>
+                    <div class="col-sm-6">
+                      <small class="text-muted d-block">Validasi Grup Material:</small>
+                      <div id="geminiGroupValidationBox" class="mt-1 small">
+                        <span class="badge bg-secondary">Memeriksa...</span>
+                      </div>
+                    </div>
+                  </div>
+                  <hr class="my-2 border-secondary">
+                  <div>
+                    <small class="text-muted d-block">Justifikasi Teknik Gemini AI:</small>
+                    <p id="geminiReasoningText" class="mb-0 small text-light">-</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Side-by-Side: Original vs Gemini Recommended -->
+            <div class="row g-3 mb-4">
+              <div class="col-md-6">
+                <div class="panel border p-3 h-100">
+                  <span class="badge bg-secondary mb-2">Deskripsi Aktual di Database</span>
+                  <div id="geminiOriginalText" class="p-2 rounded font-monospace small" style="background: rgba(0,0,0,.25); word-break: break-word;">-</div>
+                  <div class="mt-3">
+                    <small class="text-muted d-block mb-1">Masalah / Inkonsistensi Terdeteksi:</small>
+                    <ul id="geminiIssuesList" class="small mb-0 ps-3 text-warning">
+                      <li>Tidak ada data.</li>
+                    </ul>
+                  </div>
+                </div>
+              </div>
+              <div class="col-md-6">
+                <div class="panel border p-3 h-100" style="border-color: rgba(66, 133, 244, 0.4) !important;">
+                  <span class="badge" style="background: linear-gradient(135deg, #4285F4, #9B72CB); color: #fff;">Rekomendasi Terstandarisasi Gemini</span>
+                  <div id="geminiSuggestedText" class="p-2 rounded font-monospace small text-info mt-2" style="background: rgba(0,0,0,.25); word-break: break-word;">-</div>
+                  <div class="mt-3">
+                    <small class="text-muted d-block mb-1">Ekstraksi Atribut Terstruktur:</small>
+                    <div id="geminiExtractedAttrs" class="small font-monospace" style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px;">
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="modal-footer border-top p-3 d-flex justify-content-between">
+          <button type="button" class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">Tutup</button>
+          <div class="d-flex gap-2">
+            <button id="applyGeminiSuggestionBtn" type="button" class="btn btn-sm btn-accent">
+              <i class="bi bi-check-lg me-1"></i>Terapkan Rekomendasi Gemini
+            </button>
+          </div>
         </div>
       </div>
     </div>

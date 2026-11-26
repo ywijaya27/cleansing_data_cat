@@ -115,6 +115,39 @@
     }
   }
 
+  function updateGeminiUI(configured, message, model, maskedKey) {
+    const badge = $('geminiConnectionBadge');
+    const badgeText = $('geminiBadgeText');
+    const configMsg = $('geminiConfigMessage');
+    const keyInput = $('geminiApiKeyInput');
+    const modelSelect = $('geminiModelSelect');
+    const helpText = $('geminiKeyHelpText');
+
+    if (badge && badgeText) {
+      badge.className = 'status-badge ' + (configured ? 'connected' : 'disconnected');
+      badgeText.textContent = configured ? 'Aktif (Terhubung)' : 'Belum Dikonfigurasi';
+    }
+    if (configMsg) {
+      configMsg.textContent = message || (configured ? 'Gemini AI aktif dan siap melakukan analisis katalog.' : 'Gemini AI belum dikonfigurasi.');
+    }
+    if (modelSelect && model) {
+      modelSelect.value = model;
+    }
+    if (keyInput) {
+      if (configured && maskedKey) {
+        keyInput.placeholder = maskedKey + ' (Tersimpan Aman di Server)';
+        if (helpText) {
+          helpText.innerHTML = `<span class="text-success"><i class="bi bi-shield-check me-1"></i>Kunci aktif di server: <code>${maskedKey}</code>. Kosongkan kolom jika tidak ingin mengubah kunci.</span>`;
+        }
+      } else {
+        keyInput.placeholder = 'AIzaSy... (Paste Gemini API Key)';
+        if (helpText) {
+          helpText.innerHTML = `Dapatkan kunci gratis dari <a href="https://aistudio.google.com/" target="_blank" rel="noopener noreferrer">Google AI Studio</a>. Format diawali <code>AIzaSy...</code>.`;
+        }
+      }
+    }
+  }
+
   function isMenuAllowed(section) {
     return AccessPolicy.normalize(state.currentUser.role, state.accessControl).allowed_menus.includes(section);
   }
@@ -182,8 +215,9 @@
       btnMergeDuplicate: ['saveDuplicateDecision', ['', 'MERGE_AND_OBSOLETE']],
       btnConfirmDuplicate: ['saveDuplicateDecision', ['', 'APPROVED_DUPLICATE']],
       btnRejectDuplicate: ['saveDuplicateDecision', ['', 'REJECTED_DIFFERENT']],
-      runConsistencyAuditBtn: ['getConsistencyMaterials'], exportConsistencyBtn: ['authorizeConsistencyExport'],
-      saveConfigBtn: ['setupSupabaseConfig'], testConnectionBtn: ['testSupabaseConnection']
+      runConsistencyAuditBtn: ['getConsistencyMaterials'], runGeminiConsistencyAuditBtn: ['analyzeBatchMaterialsWithGemini'], exportConsistencyBtn: ['authorizeConsistencyExport'],
+      saveConfigBtn: ['setupSupabaseConfig'], testConnectionBtn: ['testSupabaseConnection'],
+      saveGeminiConfigBtn: ['setupGeminiConfig'], testGeminiConnectionBtn: ['testGeminiConnection']
     };
     Object.entries(actions).forEach(([id, [action, args]]) => {
       if ($(id)) $(id).classList.toggle('d-none', !canAction(action, args));
@@ -307,6 +341,11 @@
       state.supabaseUrl = d.url || state.supabaseUrl;
 
       updateConnectionUI(state.configured, d.connMessage, state.supabaseUrl);
+
+      if (d.gemini) {
+        state.geminiConfigured = Boolean(d.gemini.configured);
+        updateGeminiUI(d.gemini.configured, d.gemini.connMessage || (d.gemini.configured ? 'Gemini AI aktif terkonfigurasi di server.' : 'Gemini AI belum dikonfigurasi.'), d.gemini.model, d.gemini.maskedKey);
+      }
 
       if (!state.configured && !d.configured) {
         toast('Supabase belum dikonfigurasi. Silakan buka menu Pengaturan.', 'error');
@@ -533,6 +572,24 @@
         }
       });
     }
+
+    if ($('saveGeminiConfigBtn') && $('saveGeminiConfigBtn').addEventListener) $('saveGeminiConfigBtn').addEventListener('click', handleSaveGeminiConfig);
+    if ($('testGeminiConnectionBtn') && $('testGeminiConnectionBtn').addEventListener) $('testGeminiConnectionBtn').addEventListener('click', handleTestGeminiConnection);
+    if ($('runGeminiConsistencyAuditBtn') && $('runGeminiConsistencyAuditBtn').addEventListener) $('runGeminiConsistencyAuditBtn').addEventListener('click', handleRunGeminiBatchAudit);
+    if ($('applyGeminiSuggestionBtn') && $('applyGeminiSuggestionBtn').addEventListener) $('applyGeminiSuggestionBtn').addEventListener('click', handleApplyGeminiSuggestion);
+    if ($('toggleGeminiKeyVisibility') && $('toggleGeminiKeyVisibility').addEventListener) {
+      $('toggleGeminiKeyVisibility').addEventListener('click', () => {
+        const inp = $('geminiApiKeyInput');
+        const icon = $('toggleGeminiKeyVisibility').querySelector('i');
+        if (inp.type === 'password') {
+          inp.type = 'text';
+          if (icon) icon.className = 'bi bi-eye-slash';
+        } else {
+          inp.type = 'password';
+          if (icon) icon.className = 'bi bi-eye';
+        }
+      });
+    }
   }
 
   async function handleSaveConfig() {
@@ -586,6 +643,53 @@
     } catch (e) {
       toast('Uji koneksi gagal: ' + e.message, 'error');
       updateConnectionUI(false, e.message);
+    } finally {
+      showLoading(false);
+    }
+  }
+
+  async function handleSaveGeminiConfig() {
+    if (!requireAction('setupGeminiConfig')) return;
+    const apiKey = $('geminiApiKeyInput') ? $('geminiApiKeyInput').value.trim() : '';
+    const model = $('geminiModelSelect') ? $('geminiModelSelect').value : 'gemini-2.5-flash';
+
+    if (!apiKey && !state.geminiConfigured) {
+      toast('Masukkan API Key Gemini dari Google AI Studio.', 'error');
+      return;
+    }
+
+    try {
+      showLoading(true, 'Menyimpan & memverifikasi koneksi ke Google Gemini AI...');
+      const r = await callServer('setupGeminiConfig', apiKey, model);
+      if (r.success) {
+        toast(r.message || 'Konfigurasi Gemini berhasil disimpan!', 'success');
+        if ($('geminiApiKeyInput')) $('geminiApiKeyInput').value = '';
+        state.geminiConfigured = true;
+        updateGeminiUI(true, r.message, r.data?.model || model, r.data?.maskedKey);
+      } else {
+        toast('Gagal verifikasi Gemini: ' + r.message, 'error');
+      }
+    } catch (e) {
+      toast('Gagal menyimpan konfigurasi Gemini: ' + e.message, 'error');
+    } finally {
+      showLoading(false);
+    }
+  }
+
+  async function handleTestGeminiConnection() {
+    if (!requireAction('testGeminiConnection')) return;
+    try {
+      showLoading(true, 'Menguji koneksi ke Google Gemini API...');
+      const r = await callServer('testGeminiConnection');
+      if (r.success) {
+        toast(r.message || 'Koneksi Gemini AI BERHASIL!', 'success');
+        state.geminiConfigured = true;
+        updateGeminiUI(true, r.message, r.data?.model);
+      } else {
+        toast('Tes Gemini gagal: ' + r.message, 'error');
+      }
+    } catch (e) {
+      toast('Uji koneksi Gemini error: ' + e.message, 'error');
     } finally {
       showLoading(false);
     }
@@ -2225,20 +2329,33 @@
             ${statusBadge}
           </td>
           <td>
-            <button type="button" class="btn btn-sm btn-outline-primary btn-review-consistency" data-matid="${escapeHtml(item.material_id)}" title="Buka Review Pembanding & Validasi">
-              <i class="bi bi-pencil-square me-1"></i>Review
-            </button>
+            <div class="d-flex gap-1 justify-content-end">
+              <button type="button" class="btn btn-sm btn-outline-primary btn-review-consistency" data-matid="${escapeHtml(item.material_id)}" title="Buka Review Pembanding & Validasi">
+                <i class="bi bi-pencil-square me-1"></i>Review
+              </button>
+              <button type="button" class="btn btn-sm btn-outline-info btn-gemini-consistency" data-matid="${escapeHtml(item.material_id)}" title="Analisis Mendalam AI Gemini">
+                <i class="bi bi-stars"></i>
+              </button>
+            </div>
           </td>
         </tr>
       `;
     }).join('');
 
-    // Bind event tombol review
+    // Bind event tombol review & gemini
     tbody.querySelectorAll('.btn-review-consistency').forEach(btn => {
       btn.addEventListener('click', () => {
         const matId = btn.dataset.matid;
         const target = state.consistencyData.find(x => String(x.material_id) === String(matId));
         if (target) openConsistencyReviewModal(target);
+      });
+    });
+
+    tbody.querySelectorAll('.btn-gemini-consistency').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const matId = btn.dataset.matid;
+        const target = state.consistencyData.find(x => String(x.material_id) === String(matId));
+        if (target) openGeminiAnalysisModal(target);
       });
     });
   }
@@ -2426,6 +2543,257 @@
     }
 
     toast(`Hasil review berhasil disimpan: ${labelDecision} (${item.material_id})`, 'success');
+  }
+
+  // ===========================================================================
+  // GEMINI AI INTEGRATION ENGINE (CLIENT HANDLERS & MODAL)
+  // ===========================================================================
+  let activeGeminiAnalysisItem = null;
+  let activeGeminiResult = null;
+
+  async function openGeminiAnalysisModal(item) {
+    if (!item) return;
+    if (!state.geminiConfigured) {
+      toast('Gemini AI belum dikonfigurasi. Silakan masukkan API Key di menu Pengaturan.', 'warning');
+      navigateTo('settings');
+      return;
+    }
+
+    activeGeminiAnalysisItem = item;
+    activeGeminiResult = null;
+
+    if ($('geminiModalCodeBadge')) $('geminiModalCodeBadge').textContent = item.material_id;
+    if ($('geminiOriginalText')) $('geminiOriginalText').textContent = item.item_text || '-';
+
+    // Reset view
+    if ($('geminiScoreText')) $('geminiScoreText').textContent = '...';
+    if ($('geminiStatusBadge')) {
+      $('geminiStatusBadge').className = 'badge bg-secondary mt-1';
+      $('geminiStatusBadge').textContent = 'MENGANALISIS...';
+    }
+    if ($('geminiUomValidationBox')) $('geminiUomValidationBox').innerHTML = '<span class="spinner-border spinner-border-sm text-info"></span>';
+    if ($('geminiGroupValidationBox')) $('geminiGroupValidationBox').innerHTML = '<span class="spinner-border spinner-border-sm text-info"></span>';
+    if ($('geminiReasoningText')) $('geminiReasoningText').textContent = 'Sedang menghubungi Gemini...';
+    if ($('geminiSuggestedText')) $('geminiSuggestedText').textContent = 'Sedang merumuskan deskripsi terstandarisasi...';
+    if ($('geminiIssuesList')) $('geminiIssuesList').innerHTML = '<li>Mengevaluasi isu...</li>';
+    if ($('geminiExtractedAttrs')) $('geminiExtractedAttrs').innerHTML = '';
+
+    const modalEl = $('geminiAnalysisModal');
+    if (window.bootstrap && modalEl) {
+      bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    }
+
+    try {
+      if ($('geminiModalLoading')) $('geminiModalLoading').classList.remove('d-none');
+      if ($('geminiModalContent')) $('geminiModalContent').classList.add('d-none');
+
+      const r = await callServer('analyzeMaterialWithGemini', {
+        material_code: item.material_id,
+        material_description: item.item_text,
+        noun: item.segments?.noun || '',
+        manufacturer: item.segments?.equipment_ref?.[0] || '',
+        base_uom: item.base_uom || '',
+        material_group: item.material_group || '',
+        template_code: item.template_code || ''
+      });
+
+      if (!r.success || !r.data) {
+        throw new Error(r.message || 'Gagal memproses data dengan Gemini.');
+      }
+
+      activeGeminiResult = r.data;
+      renderGeminiModalData(item, activeGeminiResult);
+    } catch (e) {
+      toast('Analisis Gemini gagal: ' + e.message, 'error');
+      if ($('geminiReasoningText')) $('geminiReasoningText').textContent = 'Error: ' + e.message;
+      if ($('geminiStatusBadge')) {
+        $('geminiStatusBadge').className = 'badge bg-danger mt-1';
+        $('geminiStatusBadge').textContent = 'GAGAL';
+      }
+    } finally {
+      if ($('geminiModalLoading')) $('geminiModalLoading').classList.add('d-none');
+      if ($('geminiModalContent')) $('geminiModalContent').classList.remove('d-none');
+    }
+  }
+
+  function renderGeminiModalData(item, data) {
+    if (!data) return;
+
+    // Skor
+    const score = data.compliance_score || 0;
+    if ($('geminiScoreText')) {
+      $('geminiScoreText').textContent = score + '%';
+      $('geminiScoreText').className = `h2 mb-0 font-monospace ${score >= 90 ? 'text-success' : score >= 60 ? 'text-warning' : 'text-danger'}`;
+    }
+
+    if ($('geminiStatusBadge')) {
+      const st = data.compliance_status || (score >= 90 ? 'COMPLIANT' : score >= 60 ? 'WARNING' : 'NON_COMPLIANT');
+      const badgeCls = st === 'COMPLIANT' ? 'bg-success' : st === 'WARNING' ? 'bg-warning text-dark' : 'bg-danger';
+      $('geminiStatusBadge').className = `badge ${badgeCls} mt-1`;
+      $('geminiStatusBadge').textContent = st;
+    }
+
+    // UoM Validasi
+    if ($('geminiUomValidationBox')) {
+      const uomValid = data.cross_field_validations?.uom_valid;
+      const uomAssessment = data.cross_field_validations?.uom_assessment || '';
+      const suggestedUom = data.cross_field_validations?.suggested_uom || '';
+      $('geminiUomValidationBox').innerHTML = `
+        <span class="badge ${uomValid ? 'bg-success' : 'bg-danger'}">${uomValid ? 'Sesuai' : 'Anomali/Tidak Sesuai'}</span>
+        ${suggestedUom ? `<span class="badge bg-info ms-1">Saran: ${escapeHtml(suggestedUom)}</span>` : ''}
+        <div class="text-muted mt-1">${escapeHtml(uomAssessment)}</div>
+      `;
+    }
+
+    // Grup Validasi
+    if ($('geminiGroupValidationBox')) {
+      const grpValid = data.cross_field_validations?.material_group_valid;
+      const grpAssessment = data.cross_field_validations?.group_assessment || '';
+      $('geminiGroupValidationBox').innerHTML = `
+        <span class="badge ${grpValid ? 'bg-success' : 'bg-warning text-dark'}">${grpValid ? 'Sesuai' : 'Periksa Grup'}</span>
+        <div class="text-muted mt-1">${escapeHtml(grpAssessment)}</div>
+      `;
+    }
+
+    // Reasoning
+    if ($('geminiReasoningText')) {
+      $('geminiReasoningText').textContent = data.engineering_reasoning || '-';
+    }
+
+    // Suggested Text
+    if ($('geminiSuggestedText')) {
+      $('geminiSuggestedText').textContent = data.suggested_catalog_description || '-';
+    }
+
+    // Issues
+    if ($('geminiIssuesList')) {
+      const issues = data.detected_issues || [];
+      if (!issues.length) {
+        $('geminiIssuesList').innerHTML = '<li class="text-success"><i class="bi bi-check-circle me-1"></i>Tidak ditemukan inkonsistensi oleh Gemini.</li>';
+      } else {
+        $('geminiIssuesList').innerHTML = issues.map(iss => `
+          <li class="mb-1">
+            <strong>${escapeHtml(iss.field || 'Field')}:</strong> ${escapeHtml(iss.message || '')}
+            ${iss.severity ? `<span class="badge bg-secondary ms-1">${escapeHtml(iss.severity)}</span>` : ''}
+          </li>
+        `).join('');
+      }
+    }
+
+    // Extracted Attributes
+    if ($('geminiExtractedAttrs')) {
+      const attrs = [
+        { label: 'NOUN', val: data.standard_noun },
+        { label: 'MODIFIER', val: data.standard_modifier },
+        { label: 'MFR', val: data.standard_manufacturer },
+        { label: 'P/N', val: data.standard_part_number },
+        { label: 'SIZE', val: data.extracted_attributes?.size },
+        { label: 'MATL', val: data.extracted_attributes?.material },
+        { label: 'RATING', val: data.extracted_attributes?.class_or_rating },
+        { label: 'TYPE', val: data.extracted_attributes?.connection_or_type }
+      ].filter(x => x.val);
+
+      $('geminiExtractedAttrs').innerHTML = attrs.map(a => `
+        <div class="p-1 rounded border border-secondary border-opacity-25" style="background: rgba(255,255,255,.02);">
+          <small class="text-muted d-block">${escapeHtml(a.label)}:</small>
+          <strong class="text-light">${escapeHtml(a.val)}</strong>
+        </div>
+      `).join('');
+    }
+  }
+
+  function handleApplyGeminiSuggestion() {
+    if (!activeGeminiAnalysisItem || !activeGeminiResult) return;
+    const suggested = activeGeminiResult.suggested_catalog_description || activeGeminiAnalysisItem.suggested_text;
+    
+    activeGeminiAnalysisItem.final_text = suggested;
+    activeGeminiAnalysisItem.suggested_text = suggested;
+    activeGeminiAnalysisItem.review_status = 'APPROVED_SUGGESTION';
+    activeGeminiAnalysisItem.reviewer = `Gemini AI (${state.currentUser?.username || 'User'})`;
+    activeGeminiAnalysisItem.review_timestamp = new Date().toISOString();
+    activeGeminiAnalysisItem.review_notes = 'Disetujui berdasarkan rekomendasi standar Gemini AI.';
+    activeGeminiAnalysisItem.score = activeGeminiResult.compliance_score || activeGeminiAnalysisItem.score;
+
+    const saved = getSavedConsistencyReviews();
+    saved[activeGeminiAnalysisItem.material_id] = {
+      review_status: activeGeminiAnalysisItem.review_status,
+      final_text: activeGeminiAnalysisItem.final_text,
+      review_notes: activeGeminiAnalysisItem.review_notes,
+      reviewer: activeGeminiAnalysisItem.reviewer,
+      review_timestamp: activeGeminiAnalysisItem.review_timestamp
+    };
+    saveConsistencyReviewsToStorage(saved);
+
+    updateConsistencySummaryKPIs();
+    renderConsistencyTable();
+
+    toast(`Rekomendasi Gemini untuk ${activeGeminiAnalysisItem.material_id} berhasil diterapkan!`, 'success');
+
+    const modalEl = $('geminiAnalysisModal');
+    if (window.bootstrap && modalEl) {
+      bootstrap.Modal.getInstance(modalEl)?.hide();
+    }
+  }
+
+  async function handleRunGeminiBatchAudit() {
+    if (!requireAction('analyzeBatchMaterialsWithGemini')) return;
+    if (!state.geminiConfigured) {
+      toast('Gemini AI belum dikonfigurasi. Silakan masukkan API Key di menu Pengaturan.', 'warning');
+      navigateTo('settings');
+      return;
+    }
+
+    const list = state.consistencyData || [];
+    if (!list.length) {
+      toast('Jalankan "Audit Katalog" terlebih dahulu untuk memuat data material.', 'warning');
+      return;
+    }
+
+    const pendingItems = list.filter(x => x.review_status === 'PENDING').slice(0, 10);
+    if (!pendingItems.length) {
+      toast('Semua item material yang tampil sudah selesai direview.', 'info');
+      return;
+    }
+
+    try {
+      showLoading(true, `Menjalankan audit cerdas Gemini AI untuk ${pendingItems.length} item material...`);
+      const payload = pendingItems.map(item => ({
+        material_code: item.material_id,
+        material_description: item.item_text,
+        noun: item.segments?.noun || '',
+        base_uom: item.base_uom || '',
+        material_group: item.material_group || ''
+      }));
+
+      const r = await callServer('analyzeBatchMaterialsWithGemini', payload);
+      if (!r.success) throw new Error(r.message || 'Gagal batch audit Gemini.');
+
+      const results = r.data?.results || [];
+      let updatedCount = 0;
+      results.forEach(res => {
+        if (res.analysis) {
+          const target = state.consistencyData.find(x => String(x.material_id) === String(res.material_id));
+          if (target) {
+            target.gemini_analysis = res.analysis;
+            if (res.analysis.suggested_catalog_description) {
+              target.suggested_text = res.analysis.suggested_catalog_description;
+            }
+            if (res.analysis.compliance_score) {
+              target.score = res.analysis.compliance_score;
+            }
+            updatedCount++;
+          }
+        }
+      });
+
+      updateConsistencySummaryKPIs();
+      renderConsistencyTable();
+      toast(`Audit cerdas Gemini selesai! ${updatedCount} material diperbarui dengan rekomendasi AI.`, 'success');
+    } catch (e) {
+      toast('Batch audit Gemini gagal: ' + e.message, 'error');
+    } finally {
+      showLoading(false);
+    }
   }
 
   function renderAbbreviationModalTable() {

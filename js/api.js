@@ -784,6 +784,20 @@
           return await backendHttp('/settings/supabase', { method: 'POST', body: JSON.stringify({ url, key }) });
         }
         case 'testSupabaseConnection': return await backendHttp('/settings/test-connection');
+        case 'setupGeminiConfig': {
+          const [apiKey, model] = args;
+          return await backendHttp('/settings/gemini', { method: 'POST', body: JSON.stringify({ apiKey, model }) });
+        }
+        case 'testGeminiConnection': return await backendHttp('/settings/gemini/test', { method: 'POST' });
+        case 'getGeminiStatus': return await backendHttp('/settings/gemini/status');
+        case 'analyzeMaterialWithGemini': {
+          const [material] = args;
+          return await backendHttp('/ai/analyze-material', { method: 'POST', body: JSON.stringify({ material }) });
+        }
+        case 'analyzeBatchMaterialsWithGemini': {
+          const [materials] = args;
+          return await backendHttp('/ai/analyze-batch', { method: 'POST', body: JSON.stringify({ materials }) });
+        }
         case 'getApprovedDuplicatesReport': {
           const [status = 'APPROVED_DUPLICATE'] = args;
           return await backendHttp(`/reports/approved-duplicates?status=${encodeURIComponent(status)}`);

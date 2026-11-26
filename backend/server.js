@@ -36,6 +36,17 @@ app.use(morgan('dev'));
 let SUPABASE_URL = (process.env.SUPABASE_URL || 'https://tayybadwfypmedjixemd.supabase.co').replace(/\/$/, '');
 let SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
 
+// Gemini Configuration
+let GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
+let GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+
+function maskSecretKey(k) {
+  if (!k) return '';
+  k = String(k).trim();
+  if (k.length <= 8) return '••••••••';
+  return k.substring(0, 6) + '••••••••••••' + k.substring(k.length - 4);
+}
+
 /**
  * Standard API Response Envelope
  */
@@ -127,6 +138,9 @@ app.use('/api', async (req, res, next) => {
       'POST /duplicates/decision': 'saveDuplicateDecision', 'GET /similarity': 'getSimilarMaterials',
       'GET /reports/approved-duplicates': 'getApprovedDuplicatesReport',
       'POST /settings/supabase': 'setupSupabaseConfig', 'POST /settings/test-connection': 'testSupabaseConnection',
+      'POST /settings/gemini': 'setupGeminiConfig', 'GET /settings/gemini/status': 'getGeminiStatus',
+      'POST /settings/gemini/test': 'testGeminiConnection',
+      'POST /ai/analyze-material': 'analyzeMaterialWithGemini', 'POST /ai/analyze-batch': 'analyzeBatchMaterialsWithGemini',
       'GET /users': 'getUserManagementData', 'POST /users': 'saveAppUser', 'POST /users/permissions': 'saveRolePermissions'
     };
     const action = req.method === 'DELETE' && /^\/users\/[^/]+$/.test(req.path)
@@ -186,11 +200,18 @@ app.get('/api/status', async (req, res) => {
       }
     }
 
+    const isGeminiConfigured = Boolean(GEMINI_API_KEY && GEMINI_API_KEY.length >= 20);
+
     return apiResponse(res, 200, true, {
       configured: hasConfig && connectionOk,
       connectionOk,
       url: SUPABASE_URL,
       connMessage,
+      gemini: {
+        configured: isGeminiConfigured,
+        model: GEMINI_MODEL,
+        maskedKey: isGeminiConfigured ? maskSecretKey(GEMINI_API_KEY) : ''
+      },
       version: '2.0.0-github'
     }, 'Status sistem dimuat.');
   } catch (error) {
@@ -222,6 +243,257 @@ app.post('/api/settings/test-connection', async (req, res) => {
     return apiResponse(res, 200, true, null, 'Koneksi ke Supabase PostgreSQL BERHASIL!');
   } catch (error) {
     return apiResponse(res, 500, false, null, 'Uji koneksi gagal: ' + error.message);
+  }
+});
+
+// =============================================================================
+// GEMINI AI INTEGRATION ROUTES
+// =============================================================================
+
+async function callGeminiDirectFetch(apiKey, model, prompt, systemInstruction) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const payload = {
+    contents: [
+      {
+        role: 'user',
+        parts: [{ text: prompt }]
+      }
+    ],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json'
+    }
+  };
+
+  if (systemInstruction) {
+    payload.systemInstruction = {
+      parts: [{ text: systemInstruction }]
+    };
+  }
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+
+  const rawText = await response.text();
+  if (!response.ok) {
+    let errMessage = rawText;
+    try {
+      const errObj = JSON.parse(rawText);
+      if (errObj.error && errObj.error.message) errMessage = errObj.error.message;
+    } catch (_) {}
+    throw new Error(`Gemini API Error (HTTP ${response.status}): ${errMessage}`);
+  }
+
+  const jsonRes = JSON.parse(rawText);
+  const candidate = jsonRes.candidates && jsonRes.candidates[0];
+  const outText = candidate?.content?.parts?.[0]?.text;
+  if (!outText) throw new Error('Gemini tidak mengembalikan output konten.');
+
+  return JSON.parse(outText);
+}
+
+app.get('/api/settings/gemini/status', (req, res) => {
+  const isConfigured = Boolean(GEMINI_API_KEY && GEMINI_API_KEY.length >= 20);
+  return apiResponse(res, 200, true, {
+    configured: isConfigured,
+    model: GEMINI_MODEL,
+    maskedKey: isConfigured ? maskSecretKey(GEMINI_API_KEY) : ''
+  }, isConfigured ? 'Gemini AI aktif terkonfigurasi di server.' : 'Gemini AI belum dikonfigurasi.');
+});
+
+app.post('/api/settings/gemini', async (req, res) => {
+  try {
+    let { apiKey, model } = req.body || {};
+    apiKey = String(apiKey || '').trim();
+    model = String(model || GEMINI_MODEL || 'gemini-2.5-flash').trim();
+
+    if (!apiKey && GEMINI_API_KEY) {
+      GEMINI_MODEL = model;
+      return apiResponse(res, 200, true, {
+        configured: true,
+        model: GEMINI_MODEL,
+        maskedKey: maskSecretKey(GEMINI_API_KEY)
+      }, 'Model Gemini berhasil diperbarui.');
+    }
+
+    if (!apiKey || apiKey.length < 20) {
+      return apiResponse(res, 400, false, null, 'API Key Gemini tidak valid. Masukkan kunci yang diawali AIzaSy...');
+    }
+
+    // Uji API Key ke Gemini
+    const pingUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const testResp = await fetch(pingUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: 'Balas hanya satu kata: READY' }] }],
+        generationConfig: { maxOutputTokens: 10 }
+      })
+    });
+
+    if (!testResp.ok) {
+      const errTxt = await testResp.text();
+      let msg = errTxt;
+      try {
+        const p = JSON.parse(errTxt);
+        if (p.error?.message) msg = p.error.message;
+      } catch (_) {}
+      return apiResponse(res, 400, false, null, `Verifikasi API Key gagal: ${msg}`);
+    }
+
+    GEMINI_API_KEY = apiKey;
+    GEMINI_MODEL = model;
+
+    // Simpan juga ke file .env jika berada di development
+    try {
+      const envPath = path.resolve(__dirname, '.env');
+      if (fs.existsSync(envPath)) {
+        let content = fs.readFileSync(envPath, 'utf8');
+        if (content.includes('GEMINI_API_KEY=')) {
+          content = content.replace(/GEMINI_API_KEY=.*/g, `GEMINI_API_KEY=${apiKey}`);
+        } else {
+          content += `\nGEMINI_API_KEY=${apiKey}`;
+        }
+        if (content.includes('GEMINI_MODEL=')) {
+          content = content.replace(/GEMINI_MODEL=.*/g, `GEMINI_MODEL=${model}`);
+        } else {
+          content += `\nGEMINI_MODEL=${model}`;
+        }
+        fs.writeFileSync(envPath, content);
+      }
+    } catch (_) {}
+
+    return apiResponse(res, 200, true, {
+      configured: true,
+      model: GEMINI_MODEL,
+      maskedKey: maskSecretKey(GEMINI_API_KEY)
+    }, `Koneksi Gemini AI (${model}) berhasil diverifikasi dan disimpan aman di server!`);
+  } catch (err) {
+    return apiResponse(res, 500, false, null, err.message);
+  }
+});
+
+app.post('/api/settings/gemini/test', async (req, res) => {
+  try {
+    if (!GEMINI_API_KEY) {
+      return apiResponse(res, 400, false, null, 'Gemini API Key belum dikonfigurasi di server.');
+    }
+    const pingUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(GEMINI_MODEL)}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
+    const testResp = await fetch(pingUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: 'Balas hanya satu kata: READY' }] }],
+        generationConfig: { maxOutputTokens: 10 }
+      })
+    });
+
+    if (!testResp.ok) {
+      const errTxt = await testResp.text();
+      return apiResponse(res, 400, false, null, `Tes Gemini gagal: ${errTxt}`);
+    }
+
+    return apiResponse(res, 200, true, { model: GEMINI_MODEL }, 'Koneksi Gemini AI berhasil terhubung!');
+  } catch (err) {
+    return apiResponse(res, 500, false, null, err.message);
+  }
+});
+
+app.post('/api/ai/analyze-material', async (req, res) => {
+  try {
+    if (!GEMINI_API_KEY) {
+      return apiResponse(res, 400, false, null, 'Gemini API Key belum dikonfigurasi. Atur di menu Pengaturan.');
+    }
+
+    const material = req.body?.material || req.body;
+    if (!material) return apiResponse(res, 400, false, null, 'Data material wajib dikirim.');
+
+    const systemInstruction = 
+      'Anda adalah AI Senior Data Cleansing & Material Master Cataloguing Specialist (TEL SCS, NATO ACodP-1, MESC). ' +
+      'Tugas Anda: audit konsistensi data material, verifikasi silang (cross-field validation), koreksi ejaan/singkatan standar migas/manufaktur, ' +
+      'dan hasilkan rekomendasi deskripsi baku terstandarisasi. ' +
+      'Kembalikan jawaban HANYA dalam format JSON murni sesuai skema yang diminta.';
+
+    const userPrompt = 
+      'Analisis baris data material master berikut:\n' +
+      JSON.stringify({
+        material_code: material.material_code || material.id || '',
+        raw_description: material.material_description || material.item_text_result || material.item_text || '',
+        input_noun: material.major_name || material.noun || '',
+        input_manufacturer: material.manufacturer || material.manufacture || '',
+        input_part_number: material.part_number || material.part_no || '',
+        input_uom: material.base_uom || material.uom || '',
+        input_material_group: material.material_group || '',
+        template_code: material.template_code || ''
+      }, null, 2) +
+      '\n\nHasilkan JSON dengan struktur persis seperti ini:\n' +
+      '{\n' +
+      '  "standard_noun": "NOUN BAKU DALAM HURUF BESAR (misal: VALVE, BEARING, GASKET, PUMP, CABLE, BOLT)",\n' +
+      '  "standard_modifier": "MODIFIER UTAMA (misal: BALL, DEEP GROOVE, SPIRAL WOUND, CENTRIFUGAL)",\n' +
+      '  "standard_manufacturer": "NAMA PABRIKAN RESMI BAKU (misal: KITZ, SKF, FISHER CONTROLS, SCHNEIDER ELECTRIC)",\n' +
+      '  "standard_part_number": "PART NUMBER BAKU (bersihkan karakter anomali)",\n' +
+      '  "extracted_attributes": {\n' +
+      '    "size": "Dimensi/Ukuran (misal: 2 IN, 50 MM)",\n' +
+      '    "material": "Bahan baku (misal: SS316, CS, ASTM A105)",\n' +
+      '    "class_or_rating": "Rating/Kelas/Schedule (misal: CL 150, SCH 40)",\n' +
+      '    "connection_or_type": "Tipe koneksi/ujung (misal: FLG RF, THD NPT)"\n' +
+      '  },\n' +
+      '  "cross_field_validations": {\n' +
+      '    "uom_valid": true,\n' +
+      '    "uom_assessment": "Penjelasan kesesuaian satuan ukur terhadap jenis barang",\n' +
+      '    "suggested_uom": "Satuan standar (misal: EA, MTR, LTR, SET)",\n' +
+      '    "material_group_valid": true,\n' +
+      '    "group_assessment": "Penjelasan kesesuaian grup material terhadap Noun"\n' +
+      '  },\n' +
+      '  "compliance_score": 90,\n' +
+      '  "compliance_status": "COMPLIANT|WARNING|NON_COMPLIANT",\n' +
+      '  "detected_issues": [\n' +
+      '    { "field": "nama_kolom", "severity": "CRITICAL|WARNING|INFO", "message": "Penjelasan detail masalah" }\n' +
+      '  ],\n' +
+      '  "suggested_catalog_description": "SUSUNAN STANDAR LENGKAP: NOUN, MODIFIER, KARAKTERISTIK, DIMENSI, MATERIAL, KELAS, MFR=..., P/N=...",\n' +
+      '  "engineering_reasoning": "Penjelasan teknis ringkas pertimbangan kataloging Anda"\n' +
+      '}';
+
+    const result = await callGeminiDirectFetch(GEMINI_API_KEY, GEMINI_MODEL, userPrompt, systemInstruction);
+    return apiResponse(res, 200, true, result, 'Analisis AI Gemini berhasil.');
+  } catch (err) {
+    return apiResponse(res, 500, false, null, err.message);
+  }
+});
+
+app.post('/api/ai/analyze-batch', async (req, res) => {
+  try {
+    if (!GEMINI_API_KEY) {
+      return apiResponse(res, 400, false, null, 'Gemini API Key belum dikonfigurasi.');
+    }
+    const items = req.body?.materials || [];
+    if (!Array.isArray(items) || !items.length) {
+      return apiResponse(res, 400, false, null, 'Daftar material wajib berupa array.');
+    }
+
+    const maxBatch = 10;
+    const slice = items.slice(0, maxBatch);
+    const results = [];
+    for (const item of slice) {
+      try {
+        const itemAnalysis = await callGeminiDirectFetch(
+          GEMINI_API_KEY,
+          GEMINI_MODEL,
+          'Analisis baris data material master berikut:\n' + JSON.stringify(item),
+          'Anda adalah AI Senior Material Cataloguing Specialist. Hasilkan JSON valid berisi standard_noun, standard_modifier, standard_manufacturer, standard_part_number, compliance_score, suggested_catalog_description, engineering_reasoning.'
+        );
+        results.push({ material_id: item.material_code || item.id, analysis: itemAnalysis, error: null });
+      } catch (e) {
+        results.push({ material_id: item.material_code || item.id, analysis: null, error: e.message });
+      }
+    }
+
+    return apiResponse(res, 200, true, { results, count: results.length }, 'Batch analisis Gemini selesai.');
+  } catch (err) {
+    return apiResponse(res, 500, false, null, err.message);
   }
 });
 

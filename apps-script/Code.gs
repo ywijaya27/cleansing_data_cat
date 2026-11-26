@@ -146,6 +146,21 @@ function apiRequest(action, args, token) {
       case 'testSupabaseConnection':
         res = testSupabaseConnection_();
         break;
+      case 'setupGeminiConfig':
+        res = setupGeminiConfig_(args[0], args[1]);
+        break;
+      case 'testGeminiConnection':
+        res = testGeminiConnection_();
+        break;
+      case 'getGeminiStatus':
+        res = getGeminiStatus_();
+        break;
+      case 'analyzeMaterialWithGemini':
+        res = analyzeMaterialWithGemini_(args[0]);
+        break;
+      case 'analyzeBatchMaterialsWithGemini':
+        res = analyzeBatchMaterialsWithGemini_(args[0]);
+        break;
       case 'getDashboardData':
       case 'getDashboardSummary':
         res = getDashboardData_();
@@ -296,6 +311,276 @@ function testSupabaseConnection_() {
 }
 
 /**
+ * =============================================================================
+ * MODUL INTEGRASI GOOGLE GEMINI AI (SERVER-SIDE / SCRIPT PROPERTIES)
+ * Menggunakan Gemini REST API v1beta dengan Structured Output (JSON Mode)
+ * =============================================================================
+ */
+
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+
+function maskSecretKey_(k) {
+  if (!k) return '';
+  k = String(k).trim();
+  if (k.length <= 8) return '••••••••';
+  return k.substring(0, 6) + '••••••••••••' + k.substring(k.length - 4);
+}
+
+function getGeminiConfig_() {
+  const props = PropertiesService.getScriptProperties();
+  const apiKey = (props.getProperty('GEMINI_API_KEY') || '').trim();
+  const model = (props.getProperty('GEMINI_MODEL') || DEFAULT_GEMINI_MODEL).trim();
+  return { apiKey, model };
+}
+
+function getGeminiStatus_() {
+  try {
+    const cfg = getGeminiConfig_();
+    const isConfigured = Boolean(cfg.apiKey && cfg.apiKey.length >= 20);
+    return response_(true, {
+      configured: isConfigured,
+      model: cfg.model,
+      maskedKey: isConfigured ? maskSecretKey_(cfg.apiKey) : ''
+    }, isConfigured ? 'Gemini AI aktif terkonfigurasi di server.' : 'Gemini AI belum dikonfigurasi.');
+  } catch (err) {
+    return response_(false, null, err.message);
+  }
+}
+
+function setupGeminiConfig_(apiKey, model) {
+  try {
+    apiKey = String(apiKey || '').trim();
+    model = String(model || DEFAULT_GEMINI_MODEL).trim();
+
+    const props = PropertiesService.getScriptProperties();
+    const existingKey = props.getProperty('GEMINI_API_KEY') || '';
+
+    // Jika user mengosongkan apiKey tapi sudah ada key lama di server, pertahankan key lama dan update model
+    if (!apiKey && existingKey) {
+      props.setProperty('GEMINI_MODEL', model);
+      return response_(true, {
+        configured: true,
+        model: model,
+        maskedKey: maskSecretKey_(existingKey)
+      }, 'Model Gemini berhasil diperbarui.');
+    }
+
+    if (!apiKey || apiKey.length < 20) {
+      throw new Error('API Key Gemini tidak valid. Masukkan kunci resmi yang diawali AIzaSy... dari Google AI Studio.');
+    }
+
+    // Uji API Key terlebih dahulu sebelum disimpan permanen
+    const testRes = testGeminiDirect_(apiKey, model);
+    if (!testRes.success) {
+      throw new Error('Verifikasi API Key gagal: ' + testRes.message);
+    }
+
+    // Simpan ke Script Properties
+    props.setProperties({
+      GEMINI_API_KEY: apiKey,
+      GEMINI_MODEL: model
+    }, false);
+
+    return response_(true, {
+      configured: true,
+      model: model,
+      maskedKey: maskSecretKey_(apiKey)
+    }, 'Koneksi Gemini AI (' + model + ') berhasil diverifikasi dan disimpan aman di server!');
+  } catch (err) {
+    return response_(false, null, err.message);
+  }
+}
+
+function testGeminiDirect_(apiKey, model) {
+  try {
+    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(apiKey);
+    const payload = {
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: 'Balas hanya satu kata: READY' }]
+        }
+      ],
+      generationConfig: {
+        temperature: 0.1,
+        maxOutputTokens: 20
+      }
+    };
+
+    const res = UrlFetchApp.fetch(url, {
+      method: 'post',
+      contentType: 'application/json',
+      muteHttpExceptions: true,
+      payload: JSON.stringify(payload)
+    });
+
+    const code = res.getResponseCode();
+    const text = res.getContentText();
+
+    if (code >= 200 && code < 300) {
+      return { success: true, message: 'Gemini API aktif dan siap digunakan.' };
+    } else {
+      let errDetail = text;
+      try {
+        const parsed = JSON.parse(text);
+        if (parsed.error && parsed.error.message) errDetail = parsed.error.message;
+      } catch (_) {}
+      return { success: false, message: 'HTTP ' + code + ': ' + errDetail };
+    }
+  } catch (err) {
+    return { success: false, message: err.message };
+  }
+}
+
+function testGeminiConnection_() {
+  const cfg = getGeminiConfig_();
+  if (!cfg.apiKey) {
+    return response_(false, null, 'Gemini API Key belum dikonfigurasi. Masukkan API Key di Pengaturan.');
+  }
+  const test = testGeminiDirect_(cfg.apiKey, cfg.model);
+  return response_(test.success, { model: cfg.model }, test.message);
+}
+
+function callGeminiStructuredApi_(prompt, systemInstruction) {
+  const cfg = getGeminiConfig_();
+  if (!cfg.apiKey) {
+    throw new Error('Gemini API Key belum dikonfigurasi di Script Properties.');
+  }
+
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(cfg.model) + ':generateContent?key=' + encodeURIComponent(cfg.apiKey);
+
+  const payload = {
+    contents: [
+      {
+        role: 'user',
+        parts: [{ text: prompt }]
+      }
+    ],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json'
+    }
+  };
+
+  if (systemInstruction) {
+    payload.systemInstruction = {
+      parts: [{ text: systemInstruction }]
+    };
+  }
+
+  const res = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    muteHttpExceptions: true,
+    payload: JSON.stringify(payload)
+  });
+
+  const code = res.getResponseCode();
+  const rawText = res.getContentText();
+
+  if (code < 200 || code >= 300) {
+    let errMessage = rawText;
+    try {
+      const errObj = JSON.parse(rawText);
+      if (errObj.error && errObj.error.message) errMessage = errObj.error.message;
+    } catch (_) {}
+    throw new Error('Gemini API Error (HTTP ' + code + '): ' + errMessage);
+  }
+
+  const jsonRes = JSON.parse(rawText);
+  const candidate = jsonRes.candidates && jsonRes.candidates[0];
+  const outText = candidate && candidate.content && candidate.content.parts && candidate.content.parts[0] && candidate.content.parts[0].text;
+
+  if (!outText) {
+    throw new Error('Gemini tidak mengembalikan teks konten.');
+  }
+
+  try {
+    return JSON.parse(outText);
+  } catch (pErr) {
+    throw new Error('Gagal mem-parsing respons JSON Gemini: ' + pErr.message + '\nOutput: ' + outText);
+  }
+}
+
+function analyzeMaterialWithGemini_(material) {
+  try {
+    if (!material) throw new Error('Data material tidak boleh kosong.');
+
+    const systemInstruction = 
+      'Anda adalah AI Senior Data Cleansing & Material Master Cataloguing Specialist (TEL SCS, NATO ACodP-1, MESC). ' +
+      'Tugas Anda: audit konsistensi data material, verifikasi silang (cross-field validation), koreksi ejaan/singkatan standar migas/manufaktur, ' +
+      'dan hasilkan rekomendasi deskripsi baku terstandarisasi. ' +
+      'Kembalikan jawaban HANYA dalam format JSON murni sesuai skema yang diminta.';
+
+    const userPrompt = 
+      'Analisis baris data material master berikut:\n' +
+      JSON.stringify({
+        material_code: material.material_code || material.id || '',
+        raw_description: material.material_description || material.item_text_result || material.item_text || '',
+        input_noun: material.major_name || material.noun || '',
+        input_manufacturer: material.manufacturer || material.manufacture || '',
+        input_part_number: material.part_number || material.part_no || '',
+        input_uom: material.base_uom || material.uom || '',
+        input_material_group: material.material_group || '',
+        template_code: material.template_code || ''
+      }, null, 2) +
+      '\n\nHasilkan JSON dengan struktur persis seperti ini:\n' +
+      '{\n' +
+      '  "standard_noun": "NOUN BAKU DALAM HURUF BESAR (misal: VALVE, BEARING, GASKET, PUMP, CABLE, BOLT)",\n' +
+      '  "standard_modifier": "MODIFIER UTAMA (misal: BALL, DEEP GROOVE, SPIRAL WOUND, CENTRIFUGAL)",\n' +
+      '  "standard_manufacturer": "NAMA PABRIKAN RESMI BAKU (misal: KITZ, SKF, FISHER CONTROLS, SCHNEIDER ELECTRIC)",\n' +
+      '  "standard_part_number": "PART NUMBER BAKU (bersihkan karakter anomali)",\n' +
+      '  "extracted_attributes": {\n' +
+      '    "size": "Dimensi/Ukuran (misal: 2 IN, 50 MM)",\n' +
+      '    "material": "Bahan baku (misal: SS316, CS, ASTM A105)",\n' +
+      '    "class_or_rating": "Rating/Kelas/Schedule (misal: CL 150, SCH 40)",\n' +
+      '    "connection_or_type": "Tipe koneksi/ujung (misal: FLG RF, THD NPT)"\n' +
+      '  },\n' +
+      '  "cross_field_validations": {\n' +
+      '    "uom_valid": true,\n' +
+      '    "uom_assessment": "Penjelasan kesesuaian satuan ukur terhadap jenis barang",\n' +
+      '    "suggested_uom": "Satuan standar (misal: EA, MTR, LTR, SET)",\n' +
+      '    "material_group_valid": true,\n' +
+      '    "group_assessment": "Penjelasan kesesuaian grup material terhadap Noun"\n' +
+      '  },\n' +
+      '  "compliance_score": 90,\n' +
+      '  "compliance_status": "COMPLIANT|WARNING|NON_COMPLIANT",\n' +
+      '  "detected_issues": [\n' +
+      '    { "field": "nama_kolom", "severity": "CRITICAL|WARNING|INFO", "message": "Penjelasan detail masalah" }\n' +
+      '  ],\n' +
+      '  "suggested_catalog_description": "SUSUNAN STANDAR LENGKAP: NOUN, MODIFIER, KARAKTERISTIK, DIMENSI, MATERIAL, KELAS, MFR=..., P/N=...",\n' +
+      '  "engineering_reasoning": "Penjelasan teknis ringkas pertimbangan kataloging Anda"\n' +
+      '}';
+
+    const result = callGeminiStructuredApi_(userPrompt, systemInstruction);
+    return response_(true, result, 'Analisis AI Gemini berhasil.');
+  } catch (err) {
+    return response_(false, null, 'Analisis Gemini gagal: ' + err.message);
+  }
+}
+
+function analyzeBatchMaterialsWithGemini_(materials) {
+  try {
+    if (!Array.isArray(materials) || !materials.length) {
+      throw new Error('Daftar material tidak boleh kosong.');
+    }
+    const maxBatch = 10;
+    const slice = materials.slice(0, maxBatch);
+    const results = slice.map(function(item) {
+      const res = analyzeMaterialWithGemini_(item);
+      return {
+        material_id: item.material_code || item.id,
+        analysis: res.success ? res.data : null,
+        error: res.success ? null : res.message
+      };
+    });
+    return response_(true, { results: results, count: results.length }, 'Batch analisis Gemini selesai.');
+  } catch (err) {
+    return response_(false, null, err.message);
+  }
+}
+
+/**
  * Ambil status aplikasi & verifikasi konfigurasi untuk Frontend
  */
 function getAppStatus_() {
@@ -324,12 +609,19 @@ function getAppStatus_() {
       }
     }
 
+    let geminiStatus = { configured: false, model: DEFAULT_GEMINI_MODEL, maskedKey: '' };
+    try {
+      const gRes = getGeminiStatus_();
+      if (gRes.success && gRes.data) geminiStatus = gRes.data;
+    } catch (_) {}
+
     return response_(true, {
       appName: APP_NAME,
       configured: isConfigured,
       connectionOk: connectionOk,
       connMessage: connMessage,
       url: url,
+      gemini: geminiStatus,
       userEmail: Session.getActiveUser().getEmail() || 'GAS User'
     }, 'Status sistem dimuat.');
   } catch (error) {

@@ -32,6 +32,9 @@ var AccessPolicy = (() => {
     getDuplicateCandidates: ['duplicates'], getDuplicates: ['duplicates'],
     getSimilarMaterials: ['similarity'], getApprovedDuplicatesReport: ['reports'],
     setupSupabaseConfig: ['settings', 'can_manage_settings'], testSupabaseConnection: ['settings', 'can_manage_settings'],
+    setupGeminiConfig: ['settings', 'can_manage_settings'], testGeminiConnection: ['settings', 'can_manage_settings'],
+    getGeminiStatus: ['settings'], analyzeMaterialWithGemini: ['consistency', 'can_run_consistency'],
+    analyzeBatchMaterialsWithGemini: ['consistency', 'can_run_consistency'],
     getUserManagementData: ['users'], saveRolePermissions: ['users'], saveAppUser: ['users'], deleteAppUser: ['users']
   };
   function allows(role, raw, action, args = []) {
