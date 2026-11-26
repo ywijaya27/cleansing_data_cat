@@ -1150,7 +1150,7 @@ if (typeof module !== 'undefined') module.exports = AccessPolicy;
             return gasRes;
           } catch (gasErr) {
             const msg = String(gasErr.message || gasErr);
-            if (msg.includes('Akses ditolak') || msg.includes('Action tidak dikenal') || msg.includes('belum dikonfigurasi')) {
+            if (msg.includes('Akses ditolak') || msg.includes('Action tidak dikenal') || msg.includes('belum dikonfigurasi') || msg.includes('no longer available') || msg.includes('HTTP 404')) {
               return await executeGeminiFallback(name, args);
             }
             throw gasErr;
