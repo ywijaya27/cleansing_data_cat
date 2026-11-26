@@ -670,7 +670,12 @@
         toast('Gagal verifikasi Gemini: ' + r.message, 'error');
       }
     } catch (e) {
-      toast('Gagal menyimpan konfigurasi Gemini: ' + e.message, 'error');
+      const msg = String(e.message || e);
+      if (String(state.currentUser?.role || '').toUpperCase() === 'ADMIN' && (msg.includes('Akses ditolak') || msg.includes('Action tidak dikenal'))) {
+        toast('Backend Google Apps Script belum di-update! Salin apps-script/Code.gs terbaru ke editor Apps Script lalu Deploy -> Manage deployments -> Edit -> New version.', 'error');
+      } else {
+        toast('Gagal menyimpan konfigurasi Gemini: ' + msg, 'error');
+      }
     } finally {
       showLoading(false);
     }
@@ -689,7 +694,12 @@
         toast('Tes Gemini gagal: ' + r.message, 'error');
       }
     } catch (e) {
-      toast('Uji koneksi Gemini error: ' + e.message, 'error');
+      const msg = String(e.message || e);
+      if (String(state.currentUser?.role || '').toUpperCase() === 'ADMIN' && (msg.includes('Akses ditolak') || msg.includes('Action tidak dikenal'))) {
+        toast('Backend Google Apps Script belum di-update! Salin apps-script/Code.gs terbaru ke editor Apps Script lalu Deploy -> Manage deployments -> Edit -> New version.', 'error');
+      } else {
+        toast('Uji koneksi Gemini error: ' + msg, 'error');
+      }
     } finally {
       showLoading(false);
     }
