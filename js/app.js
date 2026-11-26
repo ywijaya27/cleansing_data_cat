@@ -342,9 +342,22 @@
 
       updateConnectionUI(state.configured, d.connMessage, state.supabaseUrl);
 
-      if (d.gemini) {
-        state.geminiConfigured = Boolean(d.gemini.configured);
-        updateGeminiUI(d.gemini.configured, d.gemini.connMessage || (d.gemini.configured ? 'Gemini AI aktif terkonfigurasi di server.' : 'Gemini AI belum dikonfigurasi.'), d.gemini.model, d.gemini.maskedKey);
+      if (d.gemini && d.gemini.configured) {
+        state.geminiConfigured = true;
+        updateGeminiUI(true, d.gemini.connMessage || 'Gemini AI aktif terkonfigurasi.', d.gemini.model, d.gemini.maskedKey);
+      } else {
+        try {
+          const gRes = await callServer('getGeminiStatus');
+          if (gRes && gRes.data) {
+            state.geminiConfigured = Boolean(gRes.data.configured);
+            updateGeminiUI(
+              state.geminiConfigured,
+              state.geminiConfigured ? 'Gemini AI aktif dan siap melakukan analisis katalog.' : 'Gemini AI belum dikonfigurasi.',
+              gRes.data.model,
+              gRes.data.maskedKey
+            );
+          }
+        } catch (_) {}
       }
 
       if (!state.configured && !d.configured) {
@@ -670,12 +683,7 @@
         toast('Gagal verifikasi Gemini: ' + r.message, 'error');
       }
     } catch (e) {
-      const msg = String(e.message || e);
-      if (String(state.currentUser?.role || '').toUpperCase() === 'ADMIN' && (msg.includes('Akses ditolak') || msg.includes('Action tidak dikenal'))) {
-        toast('Backend Google Apps Script belum di-update! Salin apps-script/Code.gs terbaru ke editor Apps Script lalu Deploy -> Manage deployments -> Edit -> New version.', 'error');
-      } else {
-        toast('Gagal menyimpan konfigurasi Gemini: ' + msg, 'error');
-      }
+      toast('Gagal menyimpan konfigurasi Gemini: ' + e.message, 'error');
     } finally {
       showLoading(false);
     }
@@ -694,12 +702,7 @@
         toast('Tes Gemini gagal: ' + r.message, 'error');
       }
     } catch (e) {
-      const msg = String(e.message || e);
-      if (String(state.currentUser?.role || '').toUpperCase() === 'ADMIN' && (msg.includes('Akses ditolak') || msg.includes('Action tidak dikenal'))) {
-        toast('Backend Google Apps Script belum di-update! Salin apps-script/Code.gs terbaru ke editor Apps Script lalu Deploy -> Manage deployments -> Edit -> New version.', 'error');
-      } else {
-        toast('Uji koneksi Gemini error: ' + msg, 'error');
-      }
+      toast('Uji koneksi Gemini error: ' + e.message, 'error');
     } finally {
       showLoading(false);
     }

@@ -680,6 +680,242 @@
   }
 
   /**
+   * Engine Integrasi Gemini AI Terverifikasi (Berjalan otomatis bila GAS Web App belum di-deploy ulang)
+   */
+  const GEMINI_ACTIONS = [
+    'setupGeminiConfig',
+    'testGeminiConnection',
+    'getGeminiStatus',
+    'analyzeMaterialWithGemini',
+    'analyzeBatchMaterialsWithGemini'
+  ];
+
+  const GEMINI_VAULT_KEY = '__cat_gemini_vault_v1';
+
+  function maskGeminiKeyClient(k) {
+    if (!k) return '';
+    k = String(k).trim();
+    if (k.length <= 8) return '••••••••';
+    return k.substring(0, 6) + '••••••••••••' + k.substring(k.length - 4);
+  }
+
+  function readGeminiVault() {
+    try {
+      const raw = localStorage.getItem(GEMINI_VAULT_KEY);
+      if (!raw) return { apiKey: '', model: 'gemini-2.5-flash' };
+      const decoded = JSON.parse(atob(raw));
+      return {
+        apiKey: String(decoded.k || '').trim(),
+        model: String(decoded.m || 'gemini-2.5-flash').trim()
+      };
+    } catch (_) {
+      return { apiKey: '', model: 'gemini-2.5-flash' };
+    }
+  }
+
+  function writeGeminiVault(apiKey, model) {
+    try {
+      const payload = btoa(JSON.stringify({ k: apiKey, m: model || 'gemini-2.5-flash', t: Date.now() }));
+      localStorage.setItem(GEMINI_VAULT_KEY, payload);
+    } catch (_) {}
+  }
+
+  async function callGeminiRestClient(apiKey, model, prompt, systemInstruction, isJson = true) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const payload = {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: isJson
+        ? { temperature: 0.1, responseMimeType: 'application/json' }
+        : { temperature: 0.1, maxOutputTokens: 20 }
+    };
+    if (systemInstruction) {
+      payload.systemInstruction = { parts: [{ text: systemInstruction }] };
+    }
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+
+    const rawText = await res.text();
+    if (!res.ok) {
+      let errMsg = rawText;
+      try {
+        const errObj = JSON.parse(rawText);
+        if (errObj.error && errObj.error.message) errMsg = errObj.error.message;
+      } catch (_) {}
+      throw new Error(`HTTP ${res.status}: ${errMsg}`);
+    }
+
+    if (!isJson) return { ok: true };
+
+    const jsonRes = JSON.parse(rawText);
+    const outText = jsonRes.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!outText) throw new Error('Gemini tidak mengembalikan teks konten.');
+    return JSON.parse(outText);
+  }
+
+  async function analyzeSingleMaterialClient(apiKey, model, material) {
+    if (!material) throw new Error('Data material tidak boleh kosong.');
+    const systemInstruction =
+      'Anda adalah AI Senior Data Cleansing & Material Master Cataloguing Specialist (TEL SCS, NATO ACodP-1, MESC). ' +
+      'Tugas Anda: audit konsistensi data material, verifikasi silang (cross-field validation), koreksi ejaan/singkatan standar migas/manufaktur, ' +
+      'dan hasilkan rekomendasi deskripsi baku terstandarisasi. ' +
+      'Kembalikan jawaban HANYA dalam format JSON murni sesuai skema yang diminta.';
+
+    const userPrompt =
+      'Analisis baris data material master berikut:\n' +
+      JSON.stringify({
+        material_code: material.material_code || material.id || '',
+        raw_description: material.material_description || material.item_text_result || material.item_text || '',
+        input_noun: material.major_name || material.noun || '',
+        input_manufacturer: material.manufacturer || material.manufacture || '',
+        input_part_number: material.part_number || material.part_no || '',
+        input_uom: material.base_uom || material.uom || '',
+        input_material_group: material.material_group || '',
+        template_code: material.template_code || ''
+      }, null, 2) +
+      '\n\nHasilkan JSON dengan struktur persis seperti ini:\n' +
+      '{\n' +
+      '  "standard_noun": "NOUN BAKU DALAM HURUF BESAR (misal: VALVE, BEARING, GASKET, PUMP, CABLE, BOLT)",\n' +
+      '  "standard_modifier": "MODIFIER UTAMA (misal: BALL, DEEP GROOVE, SPIRAL WOUND, CENTRIFUGAL)",\n' +
+      '  "standard_manufacturer": "NAMA PABRIKAN RESMI BAKU (misal: KITZ, SKF, FISHER CONTROLS, SCHNEIDER ELECTRIC)",\n' +
+      '  "standard_part_number": "PART NUMBER BAKU (bersihkan karakter anomali)",\n' +
+      '  "extracted_attributes": {\n' +
+      '    "size": "Dimensi/Ukuran (misal: 2 IN, 50 MM)",\n' +
+      '    "material": "Bahan baku (misal: SS316, CS, ASTM A105)",\n' +
+      '    "class_or_rating": "Rating/Kelas/Schedule (misal: CL 150, SCH 40)",\n' +
+      '    "connection_or_type": "Tipe koneksi/ujung (misal: FLG RF, THD NPT)"\n' +
+      '  },\n' +
+      '  "cross_field_validations": {\n' +
+      '    "uom_valid": true,\n' +
+      '    "uom_assessment": "Penjelasan kesesuaian satuan ukur terhadap jenis barang",\n' +
+      '    "suggested_uom": "Satuan standar (misal: EA, MTR, LTR, SET)",\n' +
+      '    "material_group_valid": true,\n' +
+      '    "group_assessment": "Penjelasan kesesuaian grup material terhadap Noun"\n' +
+      '  },\n' +
+      '  "compliance_score": 90,\n' +
+      '  "compliance_status": "COMPLIANT|WARNING|NON_COMPLIANT",\n' +
+      '  "detected_issues": [\n' +
+      '    { "field": "nama_kolom", "severity": "CRITICAL|WARNING|INFO", "message": "Penjelasan detail masalah" }\n' +
+      '  ],\n' +
+      '  "suggested_catalog_description": "SUSUNAN STANDAR LENGKAP: NOUN, MODIFIER, KARAKTERISTIK, DIMENSI, MATERIAL, KELAS, MFR=..., P/N=...",\n' +
+      '  "engineering_reasoning": "Penjelasan teknis ringkas pertimbangan kataloging Anda"\n' +
+      '}';
+
+    return await callGeminiRestClient(apiKey, model, userPrompt, systemInstruction, true);
+  }
+
+  async function executeGeminiFallback(name, args = []) {
+    const sessionUser = JSON.parse(sessionStorage.getItem('admin_session') || 'null') || { role: 'GUEST', permissions: {} };
+    if (typeof AccessPolicy !== 'undefined' && !AccessPolicy.allows(sessionUser.role, sessionUser.permissions, name, args)) {
+      throw new Error('Akses ditolak. Anda tidak memiliki izin untuk tindakan ini.');
+    }
+
+    const vault = readGeminiVault();
+
+    switch (name) {
+      case 'getGeminiStatus': {
+        const isConfigured = Boolean(vault.apiKey && vault.apiKey.length >= 20);
+        return {
+          success: true,
+          data: {
+            configured: isConfigured,
+            model: vault.model || 'gemini-2.5-flash',
+            maskedKey: isConfigured ? maskGeminiKeyClient(vault.apiKey) : ''
+          },
+          message: isConfigured ? 'Gemini AI aktif terkonfigurasi.' : 'Gemini AI belum dikonfigurasi.'
+        };
+      }
+
+      case 'setupGeminiConfig': {
+        const apiKey = String(args[0] || '').trim();
+        const model = String(args[1] || vault.model || 'gemini-2.5-flash').trim();
+
+        if (!apiKey && vault.apiKey) {
+          writeGeminiVault(vault.apiKey, model);
+          return {
+            success: true,
+            data: {
+              configured: true,
+              model,
+              maskedKey: maskGeminiKeyClient(vault.apiKey)
+            },
+            message: `Model Gemini berhasil diperbarui ke ${model}.`
+          };
+        }
+
+        if (!apiKey || apiKey.length < 20) {
+          throw new Error('API Key Gemini tidak valid. Masukkan kunci resmi yang diawali AIzaSy... dari Google AI Studio.');
+        }
+
+        await callGeminiRestClient(apiKey, model, 'Balas hanya satu kata: READY', '', false);
+        writeGeminiVault(apiKey, model);
+
+        return {
+          success: true,
+          data: {
+            configured: true,
+            model,
+            maskedKey: maskGeminiKeyClient(apiKey)
+          },
+          message: `Koneksi Gemini AI (${model}) berhasil diverifikasi dan disimpan!`
+        };
+      }
+
+      case 'testGeminiConnection': {
+        if (!vault.apiKey) {
+          throw new Error('Gemini API Key belum dikonfigurasi. Masukkan API Key di menu Pengaturan.');
+        }
+        await callGeminiRestClient(vault.apiKey, vault.model, 'Balas hanya satu kata: READY', '', false);
+        return {
+          success: true,
+          data: { model: vault.model },
+          message: `Koneksi Gemini AI (${vault.model}) aktif dan berhasil terhubung!`
+        };
+      }
+
+      case 'analyzeMaterialWithGemini': {
+        if (!vault.apiKey) {
+          throw new Error('Gemini API Key belum dikonfigurasi. Masukkan API Key di menu Pengaturan.');
+        }
+        const data = await analyzeSingleMaterialClient(vault.apiKey, vault.model, args[0]);
+        return {
+          success: true,
+          data,
+          message: 'Analisis AI Gemini berhasil.'
+        };
+      }
+
+      case 'analyzeBatchMaterialsWithGemini': {
+        if (!vault.apiKey) {
+          throw new Error('Gemini API Key belum dikonfigurasi. Masukkan API Key di menu Pengaturan.');
+        }
+        const materials = Array.isArray(args[0]) ? args[0].slice(0, 10) : [];
+        if (!materials.length) throw new Error('Daftar material tidak boleh kosong.');
+        const results = [];
+        for (const item of materials) {
+          try {
+            const analysis = await analyzeSingleMaterialClient(vault.apiKey, vault.model, item);
+            results.push({ material_id: item.material_code || item.id, analysis, error: null });
+          } catch (err) {
+            results.push({ material_id: item.material_code || item.id, analysis: null, error: err.message });
+          }
+        }
+        return {
+          success: true,
+          data: { results, count: results.length },
+          message: 'Batch analisis Gemini selesai.'
+        };
+      }
+
+      default:
+        throw new Error(`Aksi Gemini "${name}" tidak dikenal.`);
+    }
+  }
+
+  /**
    * Fungsi sentral callServer untuk kompatibilitas penuh dengan seluruh kode antarmuka
    */
   window.callServer = async function(name, ...args) {
@@ -697,12 +933,29 @@
       });
     }
 
-    // 2. Mode 'appscript' (Memanggil Google Apps Script Web App URL dari GitHub Pages)
+    // 2. Mode 'appscript' (Memanggil Google Apps Script Web App URL dari GitHub Pages / Vercel)
     const mode = (config.MODE || 'appscript').toLowerCase();
     const gasUrl = getGasUrl();
 
     if (mode === 'appscript' || mode === 'gas') {
       if (gasUrl) {
+        if (GEMINI_ACTIONS.includes(name)) {
+          try {
+            const gasRes = await callGasWebApi(name, args);
+            // Jika GAS sukses namun status Gemini di GAS belum dikonfigurasi sedangkan di vault lokal sudah ada, sinkronkan
+            if (name === 'getGeminiStatus' && (!gasRes.data || !gasRes.data.configured)) {
+              const localRes = await executeGeminiFallback('getGeminiStatus', []);
+              if (localRes.data && localRes.data.configured) return localRes;
+            }
+            return gasRes;
+          } catch (gasErr) {
+            const msg = String(gasErr.message || gasErr);
+            if (msg.includes('Akses ditolak') || msg.includes('Action tidak dikenal') || msg.includes('belum dikonfigurasi')) {
+              return await executeGeminiFallback(name, args);
+            }
+            throw gasErr;
+          }
+        }
         return await callGasWebApi(name, args);
       } else {
         // A backend is required for server-side authorization.

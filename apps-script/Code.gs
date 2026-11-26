@@ -61,7 +61,7 @@ if (typeof AccessPolicy === 'undefined') {
       getUserManagementData: ['users'], saveRolePermissions: ['users'], saveAppUser: ['users'], deleteAppUser: ['users']
     };
     function allows(role, raw, action, args = []) {
-      if (['loginUser', 'getAppStatus', 'getSystemAccessControl', 'getSession', 'logoutUser'].includes(action)) return true;
+      if (['loginUser', 'getAppStatus', 'getGeminiStatus', 'getSystemAccessControl', 'getSession', 'logoutUser'].includes(action)) return true;
       const permission = normalize(role, raw);
       const rule = action === 'saveDuplicateDecision'
         ? ['duplicates', args[1] === 'MERGE_AND_OBSOLETE' ? 'can_merge' : 'can_review'] : rules[action];
